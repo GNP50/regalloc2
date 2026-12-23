@@ -15,6 +15,7 @@
 use super::{Env, LiveBundleIndex};
 use crate::{Function, Inst, Operand, OperandConstraint, PReg, ProgPoint};
 
+#[derive(Clone, Copy, Debug)]
 pub struct RequirementConflict;
 
 #[derive(Clone, Copy, Debug)]
@@ -166,17 +167,94 @@ impl<'a, F: Function> Env<'a, F> {
         Ok(req)
     }
 
-    pub fn merge_bundle_requirements(
-        &self,
-        a: LiveBundleIndex,
-        b: LiveBundleIndex,
+    /// Get the requirement of a bundle while bundles are being merged,
+    /// computing it only the first time.
+    fn requirement_for_merge(
+        &mut self,
+        bundle: LiveBundleIndex,
     ) -> Result<Requirement, RequirementConflict> {
-        let req_a = self
-            .compute_requirement(a)
-            .map_err(|_| RequirementConflict)?;
-        let req_b = self
-            .compute_requirement(b)
-            .map_err(|_| RequirementConflict)?;
-        req_a.merge(req_b)
+        if let Some(req) = self.scratch_merge_requirements[bundle.index()] {
+            return req;
+        }
+        let req = self
+            .compute_requirement(bundle)
+            .map_err(|_| RequirementConflict);
+        self.scratch_merge_requirements[bundle.index()] = Some(req);
+        req
+    }
+
+    /// Check that the requirements of `from` and `to` are compatible, and if so
+    /// record the combined requirement as that of `to`. The caller must then
+    /// merge `from` into `to`.
+    ///
+    /// Recording the result is what keeps a long chain of merges into one
+    /// bundle linear: otherwise every step would scan all uses merged so far.
+    /// It gives the same answer as such a scan because `Requirement::merge`
+    /// doesn't depend on the order in which the uses are visited.
+    pub fn merge_bundle_requirements(
+        &mut self,
+        from: LiveBundleIndex,
+        to: LiveBundleIndex,
+    ) -> Result<(), RequirementConflict> {
+        let req_from = self.requirement_for_merge(from)?;
+        let req_to = self.requirement_for_merge(to)?;
+        let merged = req_from.merge(req_to)?;
+        self.scratch_merge_requirements[to.index()] = Some(Ok(merged));
+        Ok(())
+    }
+
+    /// Like `merge_bundle_requirements`, for two bundles whose requirements are
+    /// known to be compatible because neither has a fixed, stack or limit
+    /// constraint.
+    pub fn merge_unconstrained_bundle_requirements(
+        &mut self,
+        from: LiveBundleIndex,
+        to: LiveBundleIndex,
+    ) {
+        // If neither requirement was needed so far, leave them uncomputed.
+        if self.scratch_merge_requirements[from.index()].is_some()
+            || self.scratch_merge_requirements[to.index()].is_some()
+        {
+            let result = self.merge_bundle_requirements(from, to);
+            debug_assert!(result.is_ok());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Requirement::{self, *};
+    use crate::{PReg, RegClass};
+    use alloc::vec::Vec;
+
+    /// `merge_bundle_requirements` relies on this to combine the requirements
+    /// of two bundles without looking at their uses again.
+    #[test]
+    fn merge_is_independent_of_order() {
+        let p1 = PReg::new(1, RegClass::Int);
+        let p9 = PReg::new(9, RegClass::Int);
+        let all = [
+            Any,
+            Register,
+            Stack,
+            FixedReg(p1),
+            FixedReg(p9),
+            FixedStack(p1),
+            FixedStack(p9),
+            Limit(1),
+            Limit(8),
+            Limit(16),
+        ];
+        let merge = |a: Option<Requirement>, b: Option<Requirement>| a?.merge(b?).ok();
+        let all: Vec<_> = all.iter().copied().map(Some).collect();
+        for &a in &all {
+            assert_eq!(merge(a, a), a);
+            for &b in &all {
+                assert_eq!(merge(a, b), merge(b, a));
+                for &c in &all {
+                    assert_eq!(merge(merge(a, b), c), merge(a, merge(b, c)));
+                }
+            }
+        }
     }
 }

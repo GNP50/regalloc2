@@ -16,7 +16,7 @@ use crate::ion::data_structures::{
     BlockparamOut, CodeRange, Env, LiveBundleIndex, LiveRangeList, SpillSet, SpillSlotIndex,
     VRegIndex,
 };
-use crate::{Function, Inst, OperandConstraint, OperandKind, PReg, ProgPoint};
+use crate::{Function, Inst, OperandConstraint, OperandKind, PReg, ProgPoint, VecExt};
 use alloc::format;
 use core::convert::TryFrom;
 
@@ -139,9 +139,13 @@ impl<'a, F: Function> Env<'a, F> {
                 trace!(" -> conflicting requirements; aborting merge");
                 return false;
             }
+        } else {
+            self.merge_unconstrained_bundle_requirements(from, to);
         }
 
         trace!(" -> committing to merge");
+        let ranges_from = &self.bundles[from].ranges[..];
+        let ranges_to = &self.bundles[to].ranges[..];
 
         // If we reach here, then the bundles do not overlap -- merge
         // them!  We do this with a merge-sort-like scan over both
@@ -332,6 +336,10 @@ impl<'a, F: Function> Env<'a, F> {
             });
             self.bundles[bundle].spillset = ssidx;
         }
+
+        let num_bundles = self.bundles.len();
+        self.scratch_merge_requirements
+            .repopulate(num_bundles, None);
 
         for inst in 0..self.func.num_insts() {
             let inst = Inst::new(inst);

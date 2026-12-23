@@ -13,6 +13,7 @@
 //! Data structures for backtracking allocator.
 
 use super::liveranges::SpillWeight;
+use super::requirement::{Requirement, RequirementConflict};
 use crate::cfg::{CFGInfo, CFGInfoCtx};
 use crate::index::ContainerComparator;
 use crate::indexset::IndexSet;
@@ -560,6 +561,9 @@ pub struct Ctx {
     pub(crate) scratch_conflicts: LiveBundleVec,
     pub(crate) scratch_bundle: LiveBundleVec,
     pub(crate) scratch_vreg_ranges: Vec<LiveRangeIndex>,
+    /// The requirement of each bundle, where already computed; only valid
+    /// during `merge_vreg_bundles`.
+    pub(crate) scratch_merge_requirements: Vec<Option<Result<Requirement, RequirementConflict>>>,
     pub(crate) scratch_spillset_pool: Vec<SpillSetRanges>,
 
     pub(crate) scratch_workqueue: VecDeque<Block>,
@@ -626,6 +630,7 @@ impl Default for Ctx {
             scratch_conflicts: Default::default(),
             scratch_bundle: Default::default(),
             scratch_vreg_ranges: Default::default(),
+            scratch_merge_requirements: Default::default(),
             scratch_spillset_pool: Default::default(),
             scratch_workqueue: Default::default(),
             scratch_operand_rewrites: Default::default(),
