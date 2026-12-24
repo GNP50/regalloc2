@@ -1,0 +1,77 @@
+name: upstream-sync
+
+# Brings upstream changes into this fork, but only the ones that do not cause
+# regressions for the branches listed in .github/upstream-sync/config.sh.
+# See .github/upstream-sync/README.md.
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test only, push nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          submodules: false
+          # A token with the "workflow" permission is needed to push merges
+          # that touch upstream's .github/workflows files.
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Disable the upstream workflows in this fork
+        if: ${{ vars.KEEP_UPSTREAM_WORKFLOWS != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state=="active") | select(.path != ".github/workflows/upstream-sync.yml") | .id' |
+          while read -r id; do gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/$id/disable" || true; done
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Sync
+        env:
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          PANGOLIN_TOKEN: ${{ secrets.PANGOLIN_TOKEN }}
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: never
+          FETCH_FILTER: blob:none
+        # Run from a copy: the script checks out branches that do not have it.
+        run: |
+          cp -r .github/upstream-sync "$RUNNER_TEMP/upstream-sync"
+          bash "$RUNNER_TEMP/upstream-sync/sync.sh"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: upstream-sync-logs
+          path: ${{ runner.temp }}/upstream-sync-logs
+          retention-days: 14
